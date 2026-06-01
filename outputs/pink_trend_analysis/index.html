@@ -669,6 +669,59 @@ function buildElementRows(rows) {
   });
 }
 
+const FILTER_CHILDREN = {
+  colorPrimary: ["colorSecondary"],
+  craftPrimary: ["craftSecondary"],
+  printPrimary: ["printSecondary"],
+  printSecondary: ["printTertiary"]
+};
+
+const FILTER_ANCESTORS = {};
+(function buildAncestors() {
+  Object.entries(FILTER_CHILDREN).forEach(([parent, children]) => {
+    children.forEach(child => {
+      if (!FILTER_ANCESTORS[child]) FILTER_ANCESTORS[child] = [];
+      FILTER_ANCESTORS[child].push(parent);
+    });
+  });
+})();
+
+function getAncestorSelections(childKey) {
+  const ancestors = [];
+  let key = childKey;
+  while (FILTER_ANCESTORS[key]) {
+    for (const parent of FILTER_ANCESTORS[key]) {
+      const sel = document.querySelector(`.dynamic-filter[data-filter-key="${parent}"]`);
+      if (sel) ancestors.push({ key: parent, value: sel.value });
+      key = parent;
+    }
+    if (!FILTER_ANCESTORS[key]) break;
+  }
+  return ancestors;
+}
+
+function validChildValues(childKey) {
+  const ancestors = getAncestorSelections(childKey);
+  const values = new Set();
+  normalizedRows.forEach(row => {
+    const match = ancestors.every(a => a.value === "全部" || splitElements(row[a.key]).includes(a.value));
+    if (match) splitElements(row[childKey]).forEach(v => values.add(v));
+  });
+  return [...values].sort();
+}
+
+function updateChildFilter(childKey) {
+  const sel = document.querySelector(`.dynamic-filter[data-filter-key="${childKey}"]`);
+  if (!sel) return;
+  const values = validChildValues(childKey);
+  const prev = sel.value;
+  sel.innerHTML = optionHtml(values);
+  sel.value = values.includes(prev) ? prev : "全部";
+  if (FILTER_CHILDREN[childKey]) {
+    FILTER_CHILDREN[childKey].forEach(grandchild => updateChildFilter(grandchild));
+  }
+}
+
 function setupReportFilters() {
   reportFilterDefs = [
     {key:"category", label:"类目"},
@@ -689,9 +742,16 @@ function setupReportFilters() {
   `).join("") || `<p class="hint">当前没有可筛选字段。请在字段映射里选择颜色、工艺、印花或类目字段。</p>`;
 
   document.querySelectorAll(".dynamic-filter").forEach(select => {
-    const def = reportFilterDefs.find(item => item.key === select.dataset.filterKey);
-    select.innerHTML = optionHtml(uniqueFromRows(normalizedRows, [def.key]));
-    select.addEventListener("change", renderChartsAndTable);
+    const key = select.dataset.filterKey;
+    select.innerHTML = optionHtml(uniqueFromRows(normalizedRows, [key]));
+    if (FILTER_CHILDREN[key]) {
+      select.addEventListener("change", () => {
+        FILTER_CHILDREN[key].forEach(childKey => updateChildFilter(childKey));
+        renderChartsAndTable();
+      });
+    } else {
+      select.addEventListener("change", renderChartsAndTable);
+    }
   });
 }
 
@@ -983,22 +1043,13 @@ function listText(values) {
 function topElements(elements, dim, limit, totalRows) {
   const rows = elements.filter(d => d.dim === dim);
   if (!rows.length) return [];
-  const maxSalesLog = Math.max(...rows.map(d => Math.log1p(d.sales)), 1);
-  const maxCountSqrt = Math.max(...rows.map(d => Math.sqrt(d.count)), 1);
-  rows.forEach(d => {
-    d.frequencyRate = d.count / Math.max(1, totalRows);
-    d.frequencyIndex = Math.sqrt(d.count) / maxCountSqrt * 100;
-    d.summarySalesIndex = Math.log1p(d.sales) / maxSalesLog * 100;
-    d.summaryScore = 0.35 * (d.burstRate * 100) + 0.30 * d.frequencyIndex + 0.20 * d.summarySalesIndex + 0.15 * d.trendIndex;
-  });
-  return rows
-    .sort((a,b) => b.summaryScore - a.summaryScore)
-    .slice(0, limit);
+  rows.forEach(d => { d.frequencyRate = d.count / Math.max(1, totalRows); });
+  return rows.sort((a, b) => b.priority - a.priority).slice(0, limit);
 }
 
 function summaryList(rows) {
   if (!rows.length) return `<p class="hint">暂无</p>`;
-  return `<ol style="margin:0; padding-left:18px;">${rows.map(d => `<li>${escapeHtml(d.element)}：综合分 ${d.summaryScore.toFixed(1)}，出现 ${d.count} 次（${pct(d.frequencyRate)}），爆发率 ${pct(d.burstRate)}</li>`).join("")}</ol>`;
+  return `<ol style="margin:0; padding-left:18px;">${rows.map(d => `<li>${escapeHtml(d.element)}：开发优先级 ${d.priority.toFixed(1)}，出现 ${d.count} 次（${pct(d.frequencyRate)}），爆发率 ${pct(d.burstRate)}</li>`).join("")}</ol>`;
 }
 
 function optionHtml(values) {
